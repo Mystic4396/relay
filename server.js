@@ -771,6 +771,15 @@ app.delete('/api/admin/records', async (req, res) => {
 // ========== Pending Approval System (按门店隔离) ==========
 function getPendingKey(store) { return `classmanager:pending:${store}`; }
 
+// 按门店串行锁：避免并发读-改-写互相覆盖（审核快速连点、多人同时操作）
+const storeLocks = {};
+function withStoreLock(store, fn) {
+  const prev = storeLocks[store] || Promise.resolve();
+  const next = prev.then(fn, fn);
+  storeLocks[store] = next.then(() => {}, () => {});
+  return next;
+}
+
 async function readPending(store) {
   try {
     const r = await redisReq('GET', `/get/${getPendingKey(store)}`);
@@ -833,6 +842,7 @@ app.get('/api/admin/pending', async (req, res) => {
 app.post('/api/admin/pending/:id/approve', async (req, res) => {
   if (!adminCheck(req.body.pwd)) return res.status(401).json({ error: '未授权' });
   const store = req.body.store || 'henglicheng';
+  await withStoreLock(store, async () => {
   try {
     const pending = await readPending(store);
     const idx = pending.findIndex(p => p.id === req.params.id);
@@ -893,12 +903,14 @@ app.post('/api/admin/pending/:id/approve', async (req, res) => {
     await writePending(store, pending);
     res.json({ ok: true });
   } catch(e) { console.error('Approve error:', e); res.status(500).json({ error: '审批失败' }); }
+  });
 });
 
 // Admin: Reject pending request
 app.post('/api/admin/pending/:id/reject', async (req, res) => {
   if (!adminCheck(req.body.pwd)) return res.status(401).json({ error: '未授权' });
   const store = req.body.store || 'henglicheng';
+  await withStoreLock(store, async () => {
   try {
     const pending = await readPending(store);
     const idx = pending.findIndex(p => p.id === req.params.id);
@@ -909,6 +921,7 @@ app.post('/api/admin/pending/:id/reject', async (req, res) => {
     await writePending(store, pending);
     res.json({ ok: true });
   } catch(e) { res.status(500).json({ error: '拒绝失败' }); }
+  });
 });
 
 app.listen(PORT, () => console.log('Running on ' + PORT));
